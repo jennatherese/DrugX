@@ -1,0 +1,282 @@
+import streamlit as st
+import cv2
+from ultralytics import YOLO
+import numpy as np
+from PIL import Image
+import tempfile
+import os
+
+# === PAGE CONFIGURATION ===
+st.set_page_config(
+    page_title="YOLO Object Detection App",
+    page_icon="🔍",
+    layout="wide",
+    initial_sidebar_state="expanded"
+)
+
+# === CUSTOM CSS ===
+st.markdown("""
+    <style>
+    .main-header {
+        font-size: 2.5rem;
+        font-weight: bold;
+        color: #1f77b4;
+        text-align: center;
+        margin-bottom: 1rem;
+    }
+    .sub-header {
+        font-size: 1.2rem;
+        color: #666;
+        text-align: center;
+        margin-bottom: 2rem;
+    }
+    .detection-box {
+        padding: 20px;
+        border-radius: 10px;
+        background-color: #f0f2f6;
+        margin: 10px 0;
+    }
+    </style>
+""", unsafe_allow_html=True)
+
+# === LOAD MODEL ===
+@st.cache_resource
+def load_model(model_path):
+    """Load YOLO model with caching"""
+    try:
+        model = YOLO(model_path)
+        return model
+    except Exception as e:
+        st.error(f"Error loading model: {e}")
+        return None
+
+# === MAIN APP ===
+def main():
+    # Header
+    st.markdown('<p class="main-header">🔍 YOLO Object Detection Application</p>', unsafe_allow_html=True)
+    st.markdown('<p class="sub-header">Upload an image and detect objects using your custom YOLO model</p>', unsafe_allow_html=True)
+    
+    # Sidebar Configuration
+    st.sidebar.title("⚙️ Configuration")
+    
+    # Model Path Input
+    model_path = st.sidebar.text_input(
+        "Model Path",
+        value=r"J:\bigdata\yolo_runs\yolo_runs\runs\detect\yolov11-custom5\weights\best.pt",
+        help="Enter the path to your YOLO model weights file"
+    )
+    
+    # Load model
+    model = load_model(model_path)
+    
+    if model is None:
+        st.error("❌ Failed to load model. Please check the model path.")
+        return
+    
+    st.sidebar.success("✅ Model loaded successfully!")
+    
+    # Detection Parameters
+    st.sidebar.subheader("Detection Parameters")
+    confidence_threshold = st.sidebar.slider(
+        "Confidence Threshold",
+        min_value=0.0,
+        max_value=1.0,
+        value=0.25,
+        step=0.05,
+        help="Minimum confidence for detection"
+    )
+    
+    iou_threshold = st.sidebar.slider(
+        "IOU Threshold",
+        min_value=0.0,
+        max_value=1.0,
+        value=0.45,
+        step=0.05,
+        help="Intersection over Union threshold for NMS"
+    )
+    
+    max_detections = st.sidebar.number_input(
+        "Max Detections",
+        min_value=1,
+        max_value=1000,
+        value=300,
+        help="Maximum number of detections"
+    )
+    
+    # Image Source Selection
+    st.sidebar.subheader("📥 Image Source")
+    source_option = st.sidebar.radio(
+        "Choose source:",
+        ["Upload Image", "Use Sample Image", "Webcam Capture"]
+    )
+    
+    # Main Content Area
+    col1, col2 = st.columns(2)
+    
+    uploaded_image = None
+    
+    # Handle different image sources
+    if source_option == "Upload Image":
+        uploaded_file = st.file_uploader(
+            "Choose an image file",
+            type=['jpg', 'jpeg', 'png', 'bmp'],
+            help="Upload an image for object detection"
+        )
+        
+        if uploaded_file is not None:
+            # Convert uploaded file to OpenCV format
+            file_bytes = np.asarray(bytearray(uploaded_file.read()), dtype=np.uint8)
+            uploaded_image = cv2.imdecode(file_bytes, cv2.IMREAD_COLOR)
+            
+    elif source_option == "Use Sample Image":
+        sample_path = st.text_input(
+            "Enter sample image path",
+            value=r"J:\bigdata\yolo_runs\runs\detect\predict\20220524_201553_jpg.rf.3f1577a1a1525972ffbbb68886cfc69f.jpg"
+        )
+        
+        if os.path.exists(sample_path):
+            uploaded_image = cv2.imread(sample_path)
+        else:
+            st.warning("⚠️ Sample image path not found. Please check the path.")
+            
+    elif source_option == "Webcam Capture":
+        camera_image = st.camera_input("Take a picture")
+        
+        if camera_image is not None:
+            file_bytes = np.asarray(bytearray(camera_image.read()), dtype=np.uint8)
+            uploaded_image = cv2.imdecode(file_bytes, cv2.IMREAD_COLOR)
+    
+    # Process and Display Results
+    if uploaded_image is not None:
+        with col1:
+            st.subheader("📷 Original Image")
+            # Convert BGR to RGB for display
+            display_image = cv2.cvtColor(uploaded_image, cv2.COLOR_BGR2RGB)
+            st.image(display_image, use_container_width=True)
+            
+            # Display image info
+            height, width = uploaded_image.shape[:2]
+            st.info(f"Image size: {width} x {height} pixels")
+        
+        # Detect button
+        if st.button("🚀 Run Detection", type="primary", use_container_width=True):
+            with st.spinner("🔄 Processing image..."):
+                # Run prediction
+                results = model.predict(
+                    source=uploaded_image,
+                    conf=confidence_threshold,
+                    iou=iou_threshold,
+                    max_det=max_detections,
+                    show=False,
+                    save=False
+                )
+                
+                if results and len(results) > 0:
+                    # Get annotated frame
+                    annotated_image = results[0].plot()
+                    
+                    with col2:
+                        st.subheader("✨ Detection Results")
+                        # Convert BGR to RGB for display
+                        display_annotated = cv2.cvtColor(annotated_image, cv2.COLOR_BGR2RGB)
+                        st.image(display_annotated, use_container_width=True)
+                    
+                    # Detection Details
+                    st.markdown("---")
+                    st.subheader("📊 Detection Details")
+                    
+                    detections = []
+                    for box in results[0].boxes:
+                        cls = int(box.cls)
+                        conf = float(box.conf)
+                        class_name = model.names[cls]
+                        
+                        detections.append({
+                            "Class": class_name,
+                            "Confidence": f"{conf:.2%}",
+                            "Bounding Box": box.xyxy[0].cpu().numpy().tolist()
+                        })
+                    
+                    if detections:
+                        # Create three columns for stats
+                        stat_col1, stat_col2, stat_col3 = st.columns(3)
+                        
+                        with stat_col1:
+                            st.metric("Total Detections", len(detections))
+                        
+                        with stat_col2:
+                            avg_conf = np.mean([float(d["Confidence"].strip('%')) for d in detections])
+                            st.metric("Average Confidence", f"{avg_conf:.1f}%")
+                        
+                        with stat_col3:
+                            unique_classes = len(set([d["Class"] for d in detections]))
+                            st.metric("Unique Classes", unique_classes)
+                        
+                        # Detailed detection table
+                        st.markdown("### Detected Objects")
+                        
+                        # Group detections by class
+                        class_counts = {}
+                        for det in detections:
+                            class_name = det["Class"]
+                            if class_name in class_counts:
+                                class_counts[class_name] += 1
+                            else:
+                                class_counts[class_name] = 1
+                        
+                        # Display class counts
+                        for class_name, count in class_counts.items():
+                            st.write(f"**{class_name}**: {count} detected")
+                        
+                        # Expandable detailed view
+                        with st.expander("View Detailed Detection Data"):
+                            for i, det in enumerate(detections, 1):
+                                st.markdown(f"**Detection {i}:**")
+                                st.write(f"- Class: {det['Class']}")
+                                st.write(f"- Confidence: {det['Confidence']}")
+                                st.write(f"- Bounding Box: {[f'{x:.2f}' for x in det['Bounding Box']]}")
+                                st.markdown("---")
+                        
+                        # Download options
+                        st.markdown("### 💾 Download Results")
+                        
+                        # Save annotated image to temporary file
+                        with tempfile.NamedTemporaryFile(delete=False, suffix='.jpg') as tmp_file:
+                            cv2.imwrite(tmp_file.name, annotated_image)
+                            
+                            with open(tmp_file.name, 'rb') as f:
+                                st.download_button(
+                                    label="📥 Download Annotated Image",
+                                    data=f,
+                                    file_name="detection_result.jpg",
+                                    mime="image/jpeg"
+                                )
+                    else:
+                        st.warning("⚠️ No objects detected. Try adjusting the confidence threshold.")
+                else:
+                    st.error("❌ Detection failed. Please check your image and model.")
+    else:
+        # Display instructions when no image is loaded
+        st.info("👆 Please upload an image, use a sample image, or capture from webcam to get started.")
+        
+        # Display model info
+        if model:
+            st.markdown("---")
+            st.subheader("🤖 Model Information")
+            st.write(f"**Model Type:** YOLO11")
+            st.write(f"**Classes:** {list(model.names.values())}")
+            st.write(f"**Number of Classes:** {len(model.names)}")
+
+    # Footer
+    st.markdown("---")
+    st.markdown(
+        """
+        <div style='text-align: center; color: #666; padding: 20px;'>
+            <p>Built with Streamlit & Ultralytics YOLO11</p>
+        </div>
+        """,
+        unsafe_allow_html=True
+    )
+
+if __name__ == "__main__":
+    main()
